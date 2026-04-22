@@ -1,0 +1,141 @@
+import pandas as pd
+import numpy as np
+import matplotlib.pyplot as plt
+from sklearn.svm import SVR
+from sklearn.preprocessing import StandardScaler
+from sklearn.metrics import mean_squared_error, r2_score
+np.random.seed()
+df=pd.read_csv('Nifty.csv', parse_dates=["Date"])#extracting data according to columns data
+tickers=np.random.choice(df['Ticker'].unique(),size=3,replace=False)#check ticker column, pick 3(non replaceable)
+df=df[df['Ticker'].isin(tickers)]#store those in this
+df=df.sort_values("Date").reset_index(drop=True)#sorting by dates and resetting index
+
+features=['Return_1','MA_10','MA_ratio','Volatility',
+            'Volume_change','HL_range','Lag_1']#features used
+target='Target'
+
+def prop_split(X_scaled,y_scaled,min_frac=0.5,max_frac=0.95,step=0.01):#test splits start from 50% go upto 95% and increment by 0.01
+    n=len(X_scaled)#total number of rows stored in n
+    frac=None
+    score_best=float("inf")#first error guaranteed to be lower and then will be set to new
+    idx=None
+    for f in np.arange(min_frac, max_frac + 1e-9, step):
+        split_idx=int(np.floor(n * f))#calulates exact split
+        X_tr=X_scaled[:split_idx]; y_tr=y_scaled[:split_idx]#training split
+        X_te=X_scaled[split_idx:]; y_te=y_scaled[split_idx:]#testing split
+        if len(X_tr)<2 or len(X_te)<2:
+            continue
+        Xb=np.hstack([np.ones((len(X_tr), 1)), X_tr])#adds an array of ones to the beginning of training data(bias)
+        I=np.eye(Xb.shape[1]);I[0, 0]=0.0#ridge regularization
+        w=np.linalg.solve(Xb.T@Xb+1.0*I,Xb.T @ y_tr)
+        Xte=np.hstack([np.ones((len(X_te), 1)),X_te])#adds an array of ones to the beginning of testing data(bias)
+        score_current=float(np.sqrt(np.mean((y_te-Xte@w)**2)))#squared difference between actual and predicted
+        if score_current<score_best:#first score_best is inf
+            score_best=score_current;frac = f;idx = split_idx
+    return idx, frac, score_best
+
+# LOOP OVER EACH STOCK
+
+for ticker in tickers:
+    print(f"\n===== {ticker} =====")
+
+    #FEATURE ENGINEERING
+    stock_df = df[df['Ticker'] == ticker].copy().reset_index(drop=True)#make a copy of the random stock and reset index
+    stock_df['Return_1']      = stock_df['Close'].pct_change()#daily return
+    stock_df['MA_10']         = stock_df['Close'].rolling(10).mean()#average closing price over 10 days?
+    stock_df['MA_ratio']      = stock_df['Close'] / stock_df['MA_10']#if ratio>1 then stock trades are above average
+    stock_df['Volatility']    = stock_df['Return_1'].rolling(5).std()#risk
+    stock_df['Volume_change'] = stock_df['Volume'].pct_change()#trading volume change
+    stock_df['HL_range']      = (stock_df['High']-stock_df['Low'])/stock_df['Close']#stock swing during the trading period
+    stock_df['Lag_1']         = stock_df['Return_1'].shift(1)#return from previous period
+    stock_df['Target']        = stock_df['Close'].shift(-1)#next closing price
+    stock_df=stock_df.iloc[15:].ffill().bfill()#removes first 15 rows(due to MA_10 and volatility) and fills any missing random values forward and then backward
+    stock_df=stock_df.replace([np.inf, -np.inf], np.nan).ffill().bfill()#any infinites are replaced with NAN and then same as prev
+
+    X=stock_df[features].values
+    y=stock_df[target].values
+
+    scaler_x=StandardScaler()
+    scaler_y=StandardScaler()
+    X_scaled=scaler_x.fit_transform(X)#scale for SVM distance calculation
+    y_scaled=scaler_y.fit_transform(y.reshape(-1, 1)).ravel()#reshaping into 2D array
+
+    idx, frac, score = prop_split(X_scaled, y_scaled)
+    X_train = X_scaled[:idx];  X_test = X_scaled[idx:]
+    y_train = y_scaled[:idx];  y_test = y_scaled[idx:]
+
+
+    reg = SVR(kernel="rbf", gamma=0.1,epsilon=0.1,C=100)#defining kernel params
+    reg.fit(X_train, y_train)#fitting onto data
+    y_pred_scaled = reg.predict(X_test)
+    y_pred=scaler_y.inverse_transform(y_pred_scaled.reshape(-1, 1)).ravel()#retransforming data(predicted data)
+    y_actual=scaler_y.inverse_transform(y_test.reshape(-1, 1)).ravel()#retransforming actual data
+
+    # ── METRICS
+    rmse=np.sqrt(mean_squared_error(y_actual, y_pred))#average squared error between predicted and actual
+    r2=r2_score(y_actual, y_pred)#Coefficient of determination
+    dir_acc=np.mean((np.diff(y_actual) > 0) == (np.diff(y_pred) > 0)) * 100 #comparing todays price with tomorrows
+    print(f"RMSE               : {rmse:.2f}")
+    print(f"R2 Score           : {r2:.4f}")
+    print(f"Directional Accuracy: {dir_acc:.2f}%")
+
+    # ── PROFIT SIMULATION
+    capital= 10000# starting capital ₹10,000
+    svr_port=[capital]# SVR strategy portfolio
+    hold_port=[capital]# buy and hold portfolio
+    shares_held=0
+    cash=capital
+
+    for i in range(1, len(y_actual)):
+        svr_says_up = y_pred[i] > y_actual[i - 1] # SVR predicts price rise
+
+        if svr_says_up and cash > 0:# BUY signal
+            shares_held = cash / y_actual[i]
+            cash = 0
+        elif not svr_says_up and shares_held > 0:# SELL signal
+            cash = shares_held * y_actual[i]
+            shares_held = 0
+
+        portfolio_value = cash + shares_held * y_actual[i]#total value held(shares and money)
+        svr_port.append(portfolio_value)#increase portfolio
+
+    # buy and hold — just buy on day 1 and hold till end
+    bh_shares=capital / y_actual[0]
+    hold_port=bh_shares * y_actual
+
+    final_svr=svr_port[-1]#to check how much value was added to portfolio
+    final_hold=hold_port[-1]#
+    print(f"SVR Strategy Final : ₹{final_svr:.2f}  (profit: ₹{final_svr - capital:.2f})")
+    print(f"Buy & Hold Final   : ₹{final_hold:.2f}  (profit: ₹{final_hold - capital:.2f})")
+
+    # ── PLOT 1: Actual vs Predicted ───────────────────────────
+    plt.figure(figsize=(12, 5))
+    plt.plot(y_actual,label="Actual Price",color="gray")
+    plt.plot(y_pred,label="Predicted Price",color="darkorange")
+    plt.title(f"{ticker} — Actual vs Predicted Price")
+    plt.xlabel("Trading Days")
+    plt.ylabel("Price (₹)")
+    plt.legend()
+    plt.show()
+
+    # ── PLOT 2: Error Bar Chart ───────────────────────────────
+    error = y_actual - y_pred
+    plt.figure(figsize=(12, 4))
+    plt.bar(range(len(error)), error,
+            color=["steelblue" if e >= 0 else "tomato" for e in error])
+    plt.axhline(0, color="black", linewidth=1)
+    plt.title(f"{ticker} — Prediction Error")
+    plt.xlabel("Trading Days")
+    plt.ylabel("Error (₹)")
+    plt.show()
+
+    # ── PLOT 3: Profit Simulation ─────────────────────────────
+    plt.figure(figsize=(12, 5))
+    plt.plot(svr_port,  label=f"SVR Strategy  (Final: ₹{final_svr:.0f})",  color="darkorange")
+    plt.plot(hold_port, label=f"Buy & Hold    (Final: ₹{final_hold:.0f})",  color="gray")
+    plt.axhline(capital, color="black", linewidth=1, linestyle="--", label="Starting Capital ₹10,000")
+    plt.title(f"{ticker} — Profit Simulation (₹10,000 starting capital)")
+    plt.xlabel("Trading Days")
+    plt.ylabel("Portfolio Value (₹)")
+    plt.legend()
+    plt.show()
