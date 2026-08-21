@@ -1,0 +1,25 @@
+module lsfrstd(
+  input [0:3] init,
+  input clk,
+  input rst,
+  output reg[0:3] random);
+  wire feedback0, feedback1, feedback2, feedback3;
+  reg[27:0] count;
+  always@(posedge clk)begin
+	count<=count+1;
+  end
+  always@(posedge count[27] or posedge rst)begin
+    if(rst)
+      random<=init;
+    else
+      random<={feedback0,feedback1,feedback2,feedback3};
+  end
+  assign feedback0=random[3];
+  assign feedback1=random[0];
+  assign feedback2=random[1]^random[3];;
+  assing feedback3=random[2]^random[3];
+endmodule
+
+  
+      
+
