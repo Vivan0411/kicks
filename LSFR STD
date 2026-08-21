@@ -2,7 +2,7 @@ module lsfrstd(
   input [0:3] init,
   input clk,
   input rst,
-  output ref[0:3] random);
+  output reg[0:3] random);
   wire feedback0, feedback1, feedback2, feedback3;
   reg[27:0] count;
   always@(posedge clk)begin
