@@ -1,0 +1,138 @@
+// Code your testbench here
+// or browse Examples
+module tb_fifo();
+  localparam data_w=8;
+  localparam depth=4;
+  
+  reg clk,reset;
+  reg[data_w-1:0] write;
+  reg write_en, read_en;
+  wire[data_w-1:0] read;
+  wire empty, full;
+  
+  reg[data_w-1:0] stack[0:255];
+  integer write_point;
+  integer read_point;
+  integer errors;
+  
+  reg read_check;
+  reg[data_w-1:0] actual_read;
+  
+  FIFO#(.data_w(data_w),.depth(depth))uut(.clk(clk),.reset(reset),
+                                          .write(write),.write_en(write_en),
+                                          .read_en(read_en),
+                                          .read(read),.empty(empty),
+                                          .full(full));
+  initial begin
+    $dumpfile("dump.vcd");
+    $dumpvars(0, tb_fifo);
+end
+  
+  initial begin
+    clk=1'b0;
+    forever #5 clk=~clk;
+  end
+
+  always@(posedge clk) begin
+    if(reset)begin
+      write_point<=1'b0;
+      read_point<=1'b0;
+      read_check<=1'b0;
+    end 
+    else begin
+      if(read_check)begin
+        if(read!=actual_read)begin
+          $display("Fail t=%0t: read=%h actual=%h",$time, read,actual_read);
+          errors=errors+1;
+        end
+        read_check<=1'b0;
+      end
+      
+      if(write_en && !full)begin
+        stack[write_point]<=write;
+        write_point<=write_point+1;
+      end
+      
+      if(read_en && !empty)begin
+        actual_read<=stack[read_point];
+        read_point<=read_point+1;
+        read_check<=1'b1;
+      end
+    end
+  end
+  
+  
+  task automatic write_on(input[data_w-1:0] val);
+    begin
+      @(negedge clk);
+      write=val;
+      {write_en,read_en}=2'b10;
+      @(posedge clk);
+      @(negedge clk);
+      write_en=1'b0;
+    end 
+  endtask
+  
+  task automatic read_on;
+    begin
+      @(negedge clk);
+      {write_en,read_en}=2'b01;
+      @(posedge clk);
+      @(negedge clk);
+      read_en=1'b0;
+    end 
+  endtask
+  
+  initial begin
+    errors=0;
+    read_check=1'b0;
+    write=8'h00;
+    write_en=1'b0;
+    read_en=1'b0;
+    
+    reset=1'b1;
+    repeat(2)@(posedge clk)
+      @(negedge clk);
+      reset=1'b0;
+    if(!empty||full)begin
+      $display("FAIL t=%0t, expected empty=1, full=0 after reset",$time);
+      errors=errors+1;
+    end
+    write_on(8'h11);
+    write_on(8'h22);
+    write_on(8'h33);
+    write_on(8'h44);
+    if(!full)begin
+      $display("Fail t=%0t, expected full=1",$time);
+      errors=errors+1;
+    end
+    write_on(8'h99);
+    
+    read_on;
+    read_on;
+    write_on(8'h55);
+    write_on(8'h66);
+    
+    repeat(4)read_on;
+    read_on;
+    
+    @(posedge clk);
+    #1;
+    
+    if(!empty)begin
+      $display("FAIL t=%0t, expected empty=1, full=0 after all read",$time);
+      errors=errors+1;
+    end
+    
+    if(errors==0)
+      $display("Pass, All self checks succeed");
+    else
+      $display("Fail, %0d errors",errors);
+    
+    $finish;
+  end
+      
+  endmodule
+      
+        
+        
